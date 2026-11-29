@@ -13,9 +13,7 @@ Terraform · Gemini API · Streamlit
 - [Architecture](#architecture)
 - [Data model](#data-model)
 - [Project structure](#project-structure)
-- [Getting started](#getting-started)
-- [Run on Cloud Composer](#run-on-cloud-composer)
-- [AI features](#ai-features)
+- [Walkthrough](#walkthrough)
 - [Costs](#costs)
 - [Tests](#tests)
 - [Troubleshooting](#troubleshooting)
@@ -77,25 +75,50 @@ They keep an earlier version when a tracked value changes between snapshot runs.
 GastroFlow/
 ├── airflow/
 │   ├── dags/
-│   │   ├── gastroflow_full_pipeline.py      full pipeline without AI
-│   │   └── gastroflow_full_pipline_ai.py    full pipeline with AI
-│   └── dbt/profiles.yml.example             used by Composer and local dbt
-├── ai/                                      enrichment, Gemini client, SQL checks
-├── app/                                     text_to_sql.py, rag_chat.py
-├── collect/                                 upload and load code, with tests
-├── transformation/                          dbt models, snapshots, tests
-├── terraform/                               Google Cloud infrastructure
-├── docs/data_dictionary/                    description of the source data
+│   │   ├── gastroflow_full_pipeline.py     pipeline without AI
+│   │   └── gastroflow_full_pipline_ai.py   pipeline with AI
+│   └── dbt/profiles.yml.example            dbt profile template
+├── ai/                                     review labels, Gemini client, SQL checks
+├── app/
+│   ├── rag_chat.py                         review chat
+│   └── text_to_sql.py                      questions to SQL
+├── collect/                                upload and load code, with tests
+├── transformation/
+│   ├── models/staging/                     cleaned views
+│   ├── models/marts/                       dimensions, facts, analytics
+│   ├── snapshots/                          change history
+│   └── tests/                              data tests
+├── terraform/                              Google Cloud infrastructure
+├── docs/                                   data dictionary and screenshots
 ├── .env.example
 ├── requirements.txt
 └── README.md
 ```
 
-## Getting started
+## Walkthrough
 
-Commands are for **Windows PowerShell**, run from the project's main folder.
+Follow the steps in order. Each one ends with a **checkpoint**: confirm it before
+you continue. Commands are for **Windows PowerShell**, run from the project's main
+folder.
 
-### 1. Requirements
+In a new terminal, activate `.venv` again. For commands that use `$PROJECT_ID`, set
+it again as in Step 3.
+
+| Step | Goal | Uses |
+|---|---|---|
+| [1](#step-1-check-the-requirements) | Check the requirements | |
+| [2](#step-2-clone-and-install) | Clone and install | |
+| [3](#step-3-prepare-google-cloud) | Prepare Google Cloud | Google Cloud |
+| [4](#step-4-configure-the-project) | Configure the project | |
+| [5](#step-5-create-the-infrastructure) | Create the infrastructure | Google Cloud |
+| [6](#step-6-upload-the-data) | Upload the data | Cloud Storage |
+| [7](#step-7-run-the-pipeline) | Run the pipeline: **on your computer or on Composer** | BigQuery, Composer |
+| [8](#step-8-label-reviews-with-gemini) | Label reviews with Gemini | Gemini, BigQuery |
+| [9](#step-9-ask-your-data-questions-text-to-sql) | Text-to-SQL app | Gemini, BigQuery |
+| [10](#step-10-chat-with-the-reviews-rag) | Review chat app | Gemini, BigQuery |
+| [11](#step-11-turn-composer-off) | Turn Composer off | |
+
+### Step 1: Check the requirements
 
 - Git, a Python version supported by dbt, Terraform 1.6+ and Google Cloud CLI
 - A Google Cloud project with billing enabled, where you can create resources and
@@ -103,7 +126,16 @@ Commands are for **Windows PowerShell**, run from the project's main folder.
 - A Gemini API key from Google AI Studio (only for the AI features)
 - The seven source CSV files, which are **not** in this repository
 
-### 2. Clone and install
+**Checkpoint:** each command prints a version.
+
+```powershell
+git --version
+python --version
+terraform -version
+gcloud --version
+```
+
+### Step 2: Clone and install
 
 ```powershell
 git clone https://github.com/Ilhamelgharbi/GastroFlow-AI-Powered-Restaurant-Data-Platform.git
@@ -116,7 +148,9 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt -r app/requirements.txt
 ```
 
-### 3. Prepare Google Cloud
+**Checkpoint:** `dbt --version` lists the `bigquery` plugin.
+
+### Step 3: Prepare Google Cloud
 
 Do this once per project. The state bucket name must be globally unique.
 
@@ -134,7 +168,9 @@ gcloud storage buckets create "gs://$STATE_BUCKET" --location=$REGION --uniform-
 gcloud storage buckets update "gs://$STATE_BUCKET" --versioning
 ```
 
-### 4. Configure
+**Checkpoint:** `gcloud storage ls` lists your state bucket.
+
+### Step 4: Configure the project
 
 You edit two local files. **Neither goes to Git.**
 
@@ -190,14 +226,19 @@ enable_composer = false
 # Needed when Composer is enabled. Use a version available in your region.
 composer_image_version = "composer-3-airflow-2.11.1-build.27"
 
-# Needed only for AI on Composer
-gemini_api_key = ""
+# AI on Composer
+gastroflow_enable_ai = "false"
+gemini_api_key       = ""
 ```
 
 BigQuery, Cloud Storage, dbt and Terraform use your Google sign-in. The API key is
 only for Gemini.
 
-### 5. Create the infrastructure
+> `terraform.tfvars.example` may contain sample AI values. Set them as shown above.
+
+**Checkpoint:** `git status --short` shows neither `.env` nor `terraform.tfvars`.
+
+### Step 5: Create the infrastructure
 
 ```powershell
 terraform -chdir=terraform init -reconfigure -backend-config="bucket=$STATE_BUCKET"
@@ -211,7 +252,16 @@ BigQuery datasets, service accounts and permissions, and enables the APIs.
 > Already deployed? Keep your **existing** state bucket and backend settings.
 > Different ones make Terraform think nothing exists.
 
-### 6. Add the data
+**Checkpoint:** the apply ends with `Apply complete!`. This shows your bucket and
+dataset names:
+
+```powershell
+terraform -chdir=terraform output
+```
+
+### Step 6: Upload the data
+
+Place the files like this:
 
 ```text
 data/sample/food/food.csv
@@ -223,15 +273,25 @@ data/sample/orders/orders.csv
 data/sample/order_items/order_items.csv
 ```
 
+Load `.env` in your terminal (Step 4), then upload:
+
 ```powershell
 python -m collect.upload_to_gcs
 ```
 
 This replaces files with the same names in Cloud Storage.
 
-### 7. Run the pipeline from your computer
+**Checkpoint:** you see the seven files in Cloud Storage.
 
-Skip this step if you run the pipeline on Composer.
+```powershell
+gcloud storage ls -r "gs://$env:GCS_BUCKET/raw/"
+```
+
+### Step 7: Run the pipeline
+
+Choose **one** option.
+
+#### Option A: on your computer
 
 ```powershell
 python -m collect.load_to_bigquery
@@ -244,11 +304,12 @@ dbt build --project-dir transformation --profiles-dir "$HOME\.dbt-gastroflow" --
 dbt snapshot --project-dir transformation --profiles-dir "$HOME\.dbt-gastroflow" --select snap_restaurants snap_orders
 ```
 
-## Run on Cloud Composer
+**Checkpoint:** dbt finishes with `ERROR=0`, and BigQuery shows tables in
+`gastroflow_marts` and `gastroflow_snapshots`.
+
+#### Option B: on Cloud Composer
 
 > **Composer costs money while it exists, even if no DAG runs.**
-
-### Turn it on
 
 1. In `terraform.tfvars`, set `enable_composer = true`.
 2. Plan, **read the plan**, then apply:
@@ -267,7 +328,7 @@ terraform -chdir=terraform output composer_airflow_uri
 
 4. In the Airflow UI, unpause one DAG and trigger it.
 
-### DAGs
+##### The two DAGs
 
 Both are manual. Both start from files **already in Cloud Storage**, and
 **replace all seven raw tables**.
@@ -280,37 +341,31 @@ Both are manual. Both start from files **already in Cloud Storage**, and
 The file check stops the run if a source file is missing or empty. It doesn't
 check that the data is complete.
 
-### AI on Composer
+##### AI on Composer
 
 | Setting | Where | Default |
 |---|---|---|
-| `GASTROFLOW_ENABLE_AI` | `terraform/composer.tf` | `"false"` |
+| `gastroflow_enable_ai` | `terraform/terraform.tfvars` | `"false"` |
 | `GASTROFLOW_AI_MAX_COMMENTS` | `terraform/composer.tf` | `"20"` |
 | `gemini_api_key` | `terraform/terraform.tfvars` | empty |
 
-To use AI, add your key, set `GASTROFLOW_ENABLE_AI` to `"true"`, then plan and
+To use AI, add your key, set `gastroflow_enable_ai = "true"`, then plan and
 apply. With AI off, the enrichment and AI mart tasks print `SKIP`.
 
-### Turn it off
+**Checkpoint:** all tasks are green. This is a successful run of
+`gastroflow_full_pipeline_ai`:
 
-1. Make sure no DAG is running, and save any logs you need.
-2. Set `enable_composer = false`.
-3. Run `plan` and confirm that **only Composer resources** will be destroyed.
-4. Apply, then check that no environment is left:
+![Successful run of the AI DAG in Airflow](docs/images/airflow-ai-dag.png)
 
-```powershell
-gcloud composer environments list --project=$PROJECT_ID --locations=europe-west1
-```
+A green task doesn't always mean AI ran: with AI off, the two AI tasks print
+`SKIP` and still succeed. Check their logs. If a task fails, open its log and fix
+the first red task.
 
-A Composer bucket may remain. Delete only that one; **keep the data lake and
-Terraform state buckets**.
+### Step 8: Label reviews with Gemini
 
-## AI features
-
-These run on your computer and don't need Composer. Install the packages, load
-`.env`, and build the dbt models first.
-
-### Review enrichment
+Steps 8 to 10 run on your computer and don't need Composer. Finish Step 7 first,
+and load `.env` in your terminal. If the AI DAG already labelled your reviews, you
+can skip this step.
 
 Adds sentiment, topic and key issue to review comments. Each **distinct** comment
 is classified once, and the result is reused for every matching review.
@@ -329,7 +384,10 @@ dbt build --project-dir transformation --profiles-dir "$HOME\.dbt-gastroflow" --
 The AI mart covers only reviews whose comments have been classified. The dry run
 still queries BigQuery and creates the cache table if it is missing.
 
-### Text-to-SQL
+**Checkpoint:** BigQuery shows rows in `gastroflow_ai.review_enriched` and
+`gastroflow_marts.mart_review_insights`.
+
+### Step 9: Ask your data questions (text-to-SQL)
 
 Ask a question in English. Gemini writes the SQL, basic safety checks run, and
 BigQuery executes it on the marts. The app shows the SQL it generated.
@@ -338,23 +396,64 @@ BigQuery executes it on the marts. The app shows the SQL it generated.
 streamlit run app/text_to_sql.py
 ```
 
-Example: *Top 10 cities by GMV*
+Try an example from the sidebar, such as *Top 10 cities by GMV*. In this run, the
+question compared customer age groups:
 
-### Review chat (RAG)
+![Text-to-SQL app showing the generated SQL and results](docs/images/text-to-sql.png)
 
-Finds the review comments closest to your question and asks Gemini to answer using
+**Checkpoint:** the app shows SQL and a result table. **Read the SQL**: a query can
+run successfully and still not answer your question.
+
+### Step 10: Chat with the reviews (RAG)
+
+The app finds the comments closest to your question and asks Gemini to answer using
 them.
 
 ```powershell
 streamlit run app/rag_chat.py
 ```
 
-Example: *What are the most common complaints about delivery?*
+Try: *What are the most common complaints about delivery?*
+
+![Review chat app showing an answer and its source comments](docs/images/review-chat.png)
 
 By default, it searches only the **20 most frequent comments** (`MAX_COMMENTS` in
-`app/rag_chat.py`) to keep costs low. Embeddings are saved in
-`review_embeddings.parquet`; delete that file after changing the limit or the
-reviews.
+`app/rag_chat.py`) to keep costs low. It retrieves the 5 closest to your question.
+
+> **Read answers with care.** The app doesn't filter by date. The screenshot asks
+> about "today", but the review counts are not limited to today. The answer also
+> isn't a full ranking of all complaints.
+
+Embeddings are saved in `review_embeddings.parquet`. Delete that file after
+changing the limit or the reviews.
+
+**Checkpoint:** open the expander and check that the source comments support the
+answer.
+
+### Step 11: Turn Composer off
+
+Skip this step if you never enabled Composer.
+
+1. Make sure no DAG is running, and save any logs you need.
+2. Set `enable_composer = false`.
+3. Run `plan` and confirm that **only Composer resources** will be destroyed.
+4. Apply, then check that no environment is left:
+
+```powershell
+terraform -chdir=terraform plan -out=tfplan
+# Read the plan, then run the next line
+terraform -chdir=terraform apply tfplan
+gcloud composer environments list --project=$PROJECT_ID --locations=europe-west1
+```
+
+A Composer bucket may remain. Delete only that one; **keep the data lake and
+Terraform state buckets**.
+
+Example of a completed run. Your resource count may differ:
+
+![Terraform apply output after destroying Composer resources](docs/images/composer-destroy.png)
+
+**Checkpoint:** the list command shows no environment.
 
 ## Costs
 
