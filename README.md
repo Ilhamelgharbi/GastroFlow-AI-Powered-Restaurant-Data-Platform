@@ -34,7 +34,9 @@ sales, restaurant performance, deliveries and customer feedback.
 | Infrastructure | Creates the Google Cloud resources with Terraform |
 
 ## Architecture
+ <img src="docs/images/gastroflow-architecture.png" alt="Architecture of the GastroFlow platform on Google Cloud" width="600">
 
+ 
 ```mermaid
 flowchart TD
     CSV[7 CSV files] -->|Python upload| GCS[Cloud Storage data lake]
